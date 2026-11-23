@@ -1,6 +1,6 @@
 import numpy as np
 from torch_geometric.loader import DataLoader
-from sklearn.metrics import confusion_matrix
+from sklearn.metrics import confusion_matrix, auc, roc_curve
 import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
@@ -17,12 +17,12 @@ std = normalization["std"]
 random.seed(12345)
 np.random.seed(12345)
 torch.manual_seed(12345)
-EPOCHS = 15
+EPOCHS = 14
 model = models.JetClassGNN(mean, std)
 model = model.to(gpu_or_cpu)
 best_model = models.EarlyStopping(patience=5, delta_min=1e-4)
 
-optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=1e-3)
+optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=1e-3)
 loss_function = nn.CrossEntropyLoss()
 
 train_losses = []
@@ -97,6 +97,7 @@ testing_loss = 0
 test_correct = 0
 test_total = 0
 test_graphs = 0
+test_probabilities = []
 test_predictions = []
 test_targets = []
 testing_graph_list = models.load_random_chunks("data/processed/processed_testing")
@@ -111,12 +112,24 @@ with torch.no_grad():
             targets = batch.y.view(-1)
             testing_loss += loss_function(output, targets).item() * batch.num_graphs
             test_graphs += batch.num_graphs
+            test_probabilities.append(nn.Softmax(dim=1)(output).detach().cpu().numpy())
             prediction = output.argmax(dim=1)
             test_predictions.extend(prediction.detach().cpu().numpy())
             test_targets.extend(targets.detach().cpu().numpy())
             test_correct += (prediction == targets).sum().item()
             test_total += len(targets)
-    testing_loss /= test_graphs
+testing_loss /= test_graphs
+test_probabilities = np.concatenate(test_probabilities, axis=0)
+test_targets = np.array(test_targets)
+tpr = {}
+fpr = {}
+roc_auc = {}
+for i in range(10):
+    targets_binary = (test_targets == i).astype(int)
+    fpr[i], tpr[i], _ = roc_curve(targets_binary, test_probabilities[:,i])
+    roc_auc[i] = auc(fpr[i], tpr[i])
+for i, target in enumerate(normalization["class_names"]):
+    print (f"{target:15s}: AUC = {roc_auc[i]:.4f}")
 print(
     f"Test loss: {testing_loss:.4f}    "
     f"Test accuracy: {test_correct/test_total:.4f}"
@@ -132,7 +145,6 @@ plt.title("Training Loss vs Validation Loss")
 plt.legend()
 plt.grid()
 plt.savefig('outputs/loss.png', dpi=300)
-plt.show()
 
 # Training and Validation Accuracy
 plt.figure(figsize=(8,5))
@@ -144,7 +156,6 @@ plt.title("Training and Validation Accuracy")
 plt.legend()
 plt.grid()
 plt.savefig('outputs/accuracy.png', dpi=300)
-plt.show()
 
 # Confusion Matrix
 classes = normalization["class_names"]
@@ -159,7 +170,6 @@ plt.title("Confusion Matrix")
 plt.xlabel("Predicted")
 plt.ylabel("True")
 plt.savefig('outputs/confusion_matrix.png', dpi=300)
-plt.show()
 
 # Per-Class Accuracy
 per_class_accuracy = cm.diagonal() / cm.sum(axis=1)
@@ -173,4 +183,31 @@ plt.ylim(0,1)
 plt.title("Per Class Accuracy")
 plt.grid(axis="y")
 plt.savefig('outputs/per_class_accuracy.png', dpi=300)
-plt.show()
+
+# ROC and AUC metrics
+plt.figure(figsize=(10,8))
+for i, target in enumerate(normalization["class_names"]):
+    plt.plot(fpr[i], tpr[i], label=f"{target} (AUC = {roc_auc[i]:.3f})")
+plt.plot([0,1],[0,1], linestyle="--", label="Random Classifier")
+plt.title("ROC Curve")
+plt.xlabel("False Positive Rate")
+plt.ylabel("True Positive Rate")
+plt.legend(loc="lower right")
+plt.grid(alpha=0.25)
+plt.xlim([0, 1])
+plt.ylim([0,1])
+plt.tight_layout()
+plt.savefig('outputs/ROC.png', dpi=300)
+
+# Predicted Score Histogram
+plt.figure(figsize=(10,8))
+for i, target in enumerate(normalization["class_names"]):
+    class_scores = test_probabilities[test_targets == i, i]
+    plt.hist(class_scores, bins=50, range=(0,1), alpha=0.4, density=True, label=target)
+plt.title("Predicted Scores")
+plt.ylabel("Probability Density")
+plt.xlabel("Predicted Probability")
+plt.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=2)
+plt.grid(alpha=0.3)
+plt.tight_layout()
+plt.savefig('outputs/score_histogram.png', dpi=300)
