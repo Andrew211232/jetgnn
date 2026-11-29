@@ -45,6 +45,7 @@ logs/
 runs/
 wandb/
 tensorboard/
+outputs/
 *.log
 
 # =========================
